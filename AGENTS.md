@@ -3,7 +3,7 @@
 AI policy: https://pdos.csail.mit.edu/6.1810/2026/general.html, quoted verbatim:
 
 > You may use AI tools to help you understand operating systems ideas,
-> the readings, and the xv6 code that we give you.
+> the readings, and the xv6 code that we give you. And C knowledge.
 >
 > Please do not use AI tools to write lab solution code,
 > or to help you debug your lab code.
