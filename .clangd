@@ -1,6 +1,21 @@
+Completion:
+  HeaderInsertion: Never
+
+---
+If:
+  PathExclude: mkfs/.*
 CompileFlags:
   Add:
     - --target=riscv64-unknown-elf
 
-Completion:
-  HeaderInsertion: Never
+---
+If:
+  PathMatch: (user|mkfs)/.*
+Index:
+  Background: Skip
+
+---
+If:
+  PathMatch: user/(ulib|printf|umalloc|statistics)\.c
+Index:
+  Background: Build
