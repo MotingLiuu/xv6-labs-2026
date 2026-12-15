@@ -64,8 +64,8 @@ struct spinlock txlock;
 //
 // To be simple, I choose to add another flag. Just need to modify allfree, when fpointer == cpointer.
 //
-int cpointer; // cpointer pointing to the next des to be filled.
-int fpointer; // fpointer pointing to the next des to be freed.
+int tcpointer; // cpointer pointing to the next des to be filled.
+int tfpointer; // fpointer pointing to the next des to be freed.
 int allfree; // flag to indicate that all des are free when cpointer == fpointer.
 
 
@@ -116,8 +116,8 @@ tulip_init(volatile uint64 *csrs)
   // Initialize tx_array
   // ****
   initlock(&txlock, "txlock");
-  cpointer = 0;
-  fpointer = 0;
+  tcpointer = 0;
+  tfpointer = 0;
   allfree = 1;
 
   tx_array[DES_NUM-1].control = TDE_TER;
@@ -136,10 +136,10 @@ void tulip_xmit(char *buf, int len)
   // Your code here.
   while(1) {
     acquire(&txlock);
-    if(cpointer == fpointer && allfree == 1) {
+    if(tcpointer == tfpointer && allfree == 1) {
       break;
     }
-    if(cpointer != fpointer) {
+    if(tcpointer != tfpointer) {
       break;
     }
     release(&txlock);
@@ -147,15 +147,15 @@ void tulip_xmit(char *buf, int len)
 
   printk("DEBUG: Found free TX Descriptor\n");
 
-  tx_array[cpointer].buf1 = (uint32)(uint64)buf;
-  tx_array[cpointer].control |= (((uint32)len << 21) >> 21) | TDE_FS | TDE_LS | TDE_IC;
-  tx_array[cpointer].status |= TDE_OWN;
+  tx_array[tcpointer].buf1 = (uint32)(uint64)buf;
+  tx_array[tcpointer].control |= (((uint32)len << 21) >> 21) | TDE_FS | TDE_LS | TDE_IC;
+  tx_array[tcpointer].status |= TDE_OWN;
 
   allfree = 0;
   // invariant: allfree is 0 after pushing
 
-  cpointer += 1;
-  cpointer = cpointer % DES_NUM;
+  tcpointer += 1;
+  tcpointer = tcpointer % DES_NUM;
 
   printk("DEBUG: Ready to tell TULIP to check TX Descriptors\n");
   release(&txlock);
@@ -181,31 +181,31 @@ void tulip_intr()
       wreg((volatile uint64 *)TULIP_REG, 5, CSR5_TI);
       acquire(&txlock);
       while (1) {
-        if (fpointer == cpointer) {
+        if (tfpointer == tcpointer) {
           allfree = 1;
           break;
         }
-        if (tx_array[fpointer].status & TDE_OWN)
+        if (tx_array[tfpointer].status & TDE_OWN)
           break;
 
         // reset TX descriptors
-        if (tx_array[fpointer].control & TDE_TER) {
-          tx_array[fpointer].control = TDE_TER;
+        if (tx_array[tfpointer].control & TDE_TER) {
+          tx_array[tfpointer].control = TDE_TER;
         } else {
-          tx_array[fpointer].control = 0;
+          tx_array[tfpointer].control = 0;
         }
-        if (tx_array[fpointer].buf1) {
-          kfree((char *)(uint64)(tx_array[fpointer].buf1));
-          tx_array[fpointer].buf1 = 0;
+        if (tx_array[tfpointer].buf1) {
+          kfree((char *)(uint64)(tx_array[tfpointer].buf1));
+          tx_array[tfpointer].buf1 = 0;
         }
-        if (tx_array[fpointer].buf2) {
-          kfree((char *)(uint64)(tx_array[fpointer].buf2));
-          tx_array[fpointer].buf1 = 0;
+        if (tx_array[tfpointer].buf2) {
+          kfree((char *)(uint64)(tx_array[tfpointer].buf2));
+          tx_array[tfpointer].buf1 = 0;
         }
-        tx_array[fpointer].status = 0;
+        tx_array[tfpointer].status = 0;
 
-        fpointer += 1;
-        fpointer %= DES_NUM;
+        tfpointer += 1;
+        tfpointer %= DES_NUM;
       }
       release(&txlock);
     }
