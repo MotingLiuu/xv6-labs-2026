@@ -13,21 +13,27 @@
 #include "proc.h"
 #include "defs.h"
 
+#define TULIP_REG 0x40000000L
+
 #define DES_NUM 16
 #define BUF_LEN 1020
-#define TDE_OWN 31
+#define TDE_OWN 1U << 31
+#define TDE_TER 1U << 25
+#define TDE_IC 1U << 31
+#define TDE_LS 1U << 30
+#define TDE_FS 1U << 29
 
-#define CSR6_MBO 25 // Must Be One，必须置 1
-#define CSR6_ST 13 // 启动或停止 TX 引擎
-#define CSR6_PR 6 // Promiscuous Mode，混杂模式
-#define CSR6_SR 1 // 启动或停止 RX 引擎
+#define CSR6_MBO 1U << 25 // Must Be One，必须置 1
+#define CSR6_ST 1U << 13 // 启动或停止 TX 引擎
+#define CSR6_PR 1U << 6 // Promiscuous Mode，混杂模式
+#define CSR6_SR 1U << 1 // 启动或停止 RX 引擎
 
-#define CSR7_NIE 16
-#define CSR7_AIE 15
-#define CSR7_RUE 7
-#define CSR7_RIE 6
-#define CSR7_TUE 2
-#define CSR7_TIE 0
+#define CSR7_NIE 1U << 16
+#define CSR7_AIE 1U << 15
+#define CSR7_RUE 1U << 7
+#define CSR7_RIE 1U << 6
+#define CSR7_TUE 1U << 2
+#define CSR7_TIE 1U << 0
 
 struct tulip_des {
   uint32 status;
@@ -37,16 +43,41 @@ struct tulip_des {
 };
 
 struct tulip_des tx_array[DES_NUM];
+struct spinlock txlock;
+
+// [cpointer, fpointer) 为可以被 filled 的 Des
+//
+// To implement this mechanism. fpointer can point to [0, DESNUM], cpointer can point to [0, DESNUM-1].
+// fpointer pointing to DESNUM means all des is free.
+//
+// Interaction between cpointer and fpointer
+// Invariant: The [cpointer, fpointer) is free des.
+// xmit increase cpointer, when cpointer meet fpointer(cpointer == fpointer), this means there is no free des.
+// tulipintr increase fpointer, when fpointer meet cpointer(fpointer == cpointer), this means all des are free.
+//
+// But the problem is that we can not distinguish these two situation just with fpointer and cpointer for both are fpointer == cpointer.
+// We can distinguish with past action, because cpointer increasing(no free)? because fpointer increasing(all free)?
+// So, the second situation just let freed pointing to DESNUM or add another flag.
+//
+// To be simple, I choose to add another flag. Just need to modify allfree, when fpointer == cpointer.
+//
+int cpointer; // cpointer pointing to the next des to be filled.
+int fpointer; // fpointer pointing to the next des to be freed.
+int allfree; // flag to indicate that all des are free when cpointer == fpointer.
+
+
+
 struct tulip_des rx_array[DES_NUM];
+struct spinlock rxlock;
 
 void
 wreg(volatile uint64 *csrs,int index, uint32 value) {
-  *(volatile char *)(csrs + index) = value;
+  *(volatile uint32 *)(csrs + index) = value;
 }
 
 uint32
 rreg(volatile uint64 *csrs, int index) {
-  return (uint32)*(volatile char *)(csrs + index);
+  return (uint32)*(volatile uint32 *)(csrs + index);
 }
 
 //
@@ -58,22 +89,37 @@ void
 tulip_init(volatile uint64 *csrs)
 {
   // Your code here.
-  for(int i = 0; i < DES_NUM; i++) {
-    rx_array[i].buf1 = (uint32)(uint64)kalloc();
-    rx_array[i].control = (uint32)BUF_LEN;
-    rx_array[i].status = 1U << TDE_OWN;
-  }
 
-  printk("DEBUG: 1, Initialized RX ARRAY\n");
-
-  io_fence();
-
+  // ****
+  // Config TULIP registers
+  // ****
+  wreg(csrs, 5, 0xfffffff);
   wreg(csrs, 3, (uint32)(uint64)rx_array);
   wreg(csrs, 4, (uint32)(uint64)tx_array);
-  wreg(csrs, 6, CSR6_MBO | CSR6_PR | CSR6_SR | CSR6_ST);
-  wreg(csrs, 7, CSR7_AIE | CSR7_NIE | CSR7_RIE | CSR7_RUE | CSR7_TIE | CSR7_TUE);
+  wreg(csrs, 6, CSR6_MBO | CSR6_ST | CSR6_SR);
+  wreg(csrs, 7, CSR7_NIE | CSR7_TIE);
 
-  printk("DEBUG: 2, Set Tulip HardWare\n");
+  printk("DEBUG: Configed TULIP registers\n");
+
+  // ****
+  // Initialize rx_array
+  // ****
+  initlock(&rxlock, "rxlock");
+
+  printk("DEBUG: initialized rx_array\n");
+
+
+  // ****
+  // Initialize tx_array
+  // ****
+  initlock(&txlock, "txlock");
+  cpointer = 0;
+  fpointer = 0;
+  allfree = 1;
+
+  tx_array[DES_NUM-1].control |= TDE_TER;
+
+  printk("DEBUG: initialized tx_array\n");
 }
 
 
@@ -85,6 +131,29 @@ tulip_init(volatile uint64 *csrs)
 void tulip_xmit(char *buf, int len)
 {
   // Your code here.
+  while(1) {
+    acquire(&txlock);
+    if(cpointer == fpointer && allfree == 1) {
+      break;
+    }
+    if(cpointer != fpointer) {
+      break;
+    }
+    release(&txlock);
+  }
+
+  printk("DEBUG: Found free TX Descriptor\n");
+
+  tx_array[cpointer].buf1 = (uint32)(uint64)buf;
+  tx_array[cpointer].control = (((uint32)len << 21) >> 21) | TDE_FS | TDE_LS | TDE_IC;
+  tx_array[cpointer].status |= TDE_OWN;
+
+  printk("DEBUG: Ready to tell TULIP to check TX Descriptors\n");
+
+  release(&txlock);
+
+  wreg((volatile uint64 *)TULIP_REG, 1, 1U);
+  printk("DEBUG: Told TULIP to check TX Descriptors\n");
 }
 
 void tulip_intr()
