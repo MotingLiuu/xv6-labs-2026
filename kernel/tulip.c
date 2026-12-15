@@ -66,7 +66,7 @@ struct spinlock txlock;
 //
 int tcpointer; // cpointer pointing to the next des to be filled.
 int tfpointer; // fpointer pointing to the next des to be freed.
-int allfree; // flag to indicate that all des are free when cpointer == fpointer.
+int tallfree; // flag to indicate that all des are free when cpointer == fpointer.
 
 
 
@@ -118,7 +118,7 @@ tulip_init(volatile uint64 *csrs)
   initlock(&txlock, "txlock");
   tcpointer = 0;
   tfpointer = 0;
-  allfree = 1;
+  tallfree = 1;
 
   tx_array[DES_NUM-1].control = TDE_TER;
 
@@ -136,7 +136,7 @@ void tulip_xmit(char *buf, int len)
   // Your code here.
   while(1) {
     acquire(&txlock);
-    if(tcpointer == tfpointer && allfree == 1) {
+    if(tcpointer == tfpointer && tallfree == 1) {
       break;
     }
     if(tcpointer != tfpointer) {
@@ -151,7 +151,7 @@ void tulip_xmit(char *buf, int len)
   tx_array[tcpointer].control |= (((uint32)len << 21) >> 21) | TDE_FS | TDE_LS | TDE_IC;
   tx_array[tcpointer].status |= TDE_OWN;
 
-  allfree = 0;
+  tallfree = 0;
   // invariant: allfree is 0 after pushing
 
   tcpointer += 1;
@@ -182,7 +182,7 @@ void tulip_intr()
       acquire(&txlock);
       while (1) {
         if (tfpointer == tcpointer) {
-          allfree = 1;
+          tallfree = 1;
           break;
         }
         if (tx_array[tfpointer].status & TDE_OWN)
