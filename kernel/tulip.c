@@ -23,6 +23,9 @@
 #define TDE_LS 1U << 30
 #define TDE_FS 1U << 29
 
+#define CSR5_TI 1U << 0
+#define CSR5_NIS 1U << 16
+
 #define CSR6_MBO 1U << 25 // Must Be One，必须置 1
 #define CSR6_ST 1U << 13 // 启动或停止 TX 引擎
 #define CSR6_PR 1U << 6 // Promiscuous Mode，混杂模式
@@ -117,7 +120,7 @@ tulip_init(volatile uint64 *csrs)
   fpointer = 0;
   allfree = 1;
 
-  tx_array[DES_NUM-1].control |= TDE_TER;
+  tx_array[DES_NUM-1].control = TDE_TER;
 
   printk("DEBUG: initialized tx_array\n");
 }
@@ -145,11 +148,16 @@ void tulip_xmit(char *buf, int len)
   printk("DEBUG: Found free TX Descriptor\n");
 
   tx_array[cpointer].buf1 = (uint32)(uint64)buf;
-  tx_array[cpointer].control = (((uint32)len << 21) >> 21) | TDE_FS | TDE_LS | TDE_IC;
+  tx_array[cpointer].control |= (((uint32)len << 21) >> 21) | TDE_FS | TDE_LS | TDE_IC;
   tx_array[cpointer].status |= TDE_OWN;
 
-  printk("DEBUG: Ready to tell TULIP to check TX Descriptors\n");
+  allfree = 0;
+  // invariant: allfree is 0 after pushing
 
+  cpointer += 1;
+  cpointer = cpointer % DES_NUM;
+
+  printk("DEBUG: Ready to tell TULIP to check TX Descriptors\n");
   release(&txlock);
 
   wreg((volatile uint64 *)TULIP_REG, 1, 1U);
@@ -159,4 +167,47 @@ void tulip_xmit(char *buf, int len)
 void tulip_intr()
 {
   // net code
+  printk("Deal with TULIP interrupt.\n");
+
+  uint32 csr5 = rreg((volatile uint64 *)TULIP_REG, 5);
+  printk("DEBUG: csr5 value: 0x%x\n", csr5);
+
+  if (csr5 & CSR5_NIS) {
+    // deal with send interrupt
+    if (csr5 & CSR5_TI) {
+
+      printk("Deal with TX complete interrupt.\n");
+
+      wreg((volatile uint64 *)TULIP_REG, 5, CSR5_TI);
+      acquire(&txlock);
+      while (1) {
+        if (fpointer == cpointer) {
+          allfree = 1;
+          break;
+        }
+        if (tx_array[fpointer].status & TDE_OWN)
+          break;
+
+        // reset TX descriptors
+        if (tx_array[fpointer].control & TDE_TER) {
+          tx_array[fpointer].control = TDE_TER;
+        } else {
+          tx_array[fpointer].control = 0;
+        }
+        if (tx_array[fpointer].buf1) {
+          kfree((char *)(uint64)(tx_array[fpointer].buf1));
+          tx_array[fpointer].buf1 = 0;
+        }
+        if (tx_array[fpointer].buf2) {
+          kfree((char *)(uint64)(tx_array[fpointer].buf2));
+          tx_array[fpointer].buf1 = 0;
+        }
+        tx_array[fpointer].status = 0;
+
+        fpointer += 1;
+        fpointer %= DES_NUM;
+      }
+      release(&txlock);
+    }
+  }
 }
