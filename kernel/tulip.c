@@ -22,9 +22,13 @@
 #define TDE_IC 1U << 31
 #define TDE_LS 1U << 30
 #define TDE_FS 1U << 29
+#define TDE_RER 1U << 25
+#define TDE_RBS1 1020U
 
 #define CSR5_TI 1U << 0
 #define CSR5_NIS 1U << 16
+#define CSR5_RI 1U << 6
+#define CSR5_RU 1U << 7
 
 #define CSR6_MBO 1U << 25 // Must Be One，必须置 1
 #define CSR6_ST 1U << 13 // 启动或停止 TX 引擎
@@ -73,6 +77,8 @@ int tallfree; // flag to indicate that all des are free when cpointer == fpointe
 struct tulip_des rx_array[DES_NUM];
 struct spinlock rxlock;
 
+int rcpointer;
+
 void
 wreg(volatile uint64 *csrs,int index, uint32 value) {
   *(volatile uint32 *)(csrs + index) = value;
@@ -99,17 +105,26 @@ tulip_init(volatile uint64 *csrs)
   wreg(csrs, 5, 0xfffffff);
   wreg(csrs, 3, (uint32)(uint64)rx_array);
   wreg(csrs, 4, (uint32)(uint64)tx_array);
-  wreg(csrs, 6, CSR6_MBO | CSR6_ST | CSR6_SR);
-  wreg(csrs, 7, CSR7_NIE | CSR7_TIE);
+  wreg(csrs, 6, CSR6_MBO | CSR6_ST | CSR6_SR | CSR6_PR);
+  wreg(csrs, 7, CSR7_NIE | CSR7_AIE | CSR7_TIE | CSR7_RIE);
 
-  printk("DEBUG: Configed TULIP registers\n");
+  // printk("DEBUG: Configed TULIP registers\n");
 
   // ****
   // Initialize rx_array
   // ****
   initlock(&rxlock, "rxlock");
+  rcpointer = 0;
 
-  printk("DEBUG: initialized rx_array\n");
+  for (int i = 0; i < DES_NUM; i++) {
+    rx_array[i].status = TDE_OWN;
+    rx_array[i].control = TDE_RBS1;
+    rx_array[i].buf1 = (uint32)(uint64)kalloc();
+    rx_array[i].buf2 = 0;
+  }
+  rx_array[DES_NUM-1].control |= TDE_RER;
+
+  // printk("DEBUG: initialized rx_array\n");
 
 
   // ****
@@ -122,7 +137,7 @@ tulip_init(volatile uint64 *csrs)
 
   tx_array[DES_NUM-1].control = TDE_TER;
 
-  printk("DEBUG: initialized tx_array\n");
+  // printk("DEBUG: initialized tx_array\n");
 }
 
 
@@ -145,7 +160,7 @@ void tulip_xmit(char *buf, int len)
     release(&txlock);
   }
 
-  printk("DEBUG: Found free TX Descriptor\n");
+  // printk("DEBUG: Found free TX Descriptor\n");
 
   tx_array[tcpointer].buf1 = (uint32)(uint64)buf;
   tx_array[tcpointer].control |= (((uint32)len << 21) >> 21) | TDE_FS | TDE_LS | TDE_IC;
@@ -157,26 +172,25 @@ void tulip_xmit(char *buf, int len)
   tcpointer += 1;
   tcpointer = tcpointer % DES_NUM;
 
-  printk("DEBUG: Ready to tell TULIP to check TX Descriptors\n");
+  // printk("DEBUG: Ready to tell TULIP to check TX Descriptors\n");
   release(&txlock);
 
   wreg((volatile uint64 *)TULIP_REG, 1, 1U);
-  printk("DEBUG: Told TULIP to check TX Descriptors\n");
+  // printk("DEBUG: Told TULIP to check TX Descriptors\n");
 }
 
 void tulip_intr()
 {
   // net code
-  printk("Deal with TULIP interrupt.\n");
+  // printk("Deal with TULIP interrupt.\n");
 
   uint32 csr5 = rreg((volatile uint64 *)TULIP_REG, 5);
-  printk("DEBUG: csr5 value: 0x%x\n", csr5);
+  // printk("DEBUG: csr5 value: 0x%x\n", csr5);
 
   if (csr5 & CSR5_NIS) {
     // deal with send interrupt
     if (csr5 & CSR5_TI) {
-
-      printk("Deal with TX complete interrupt.\n");
+      // printk("Deal with TX complete interrupt.\n");
 
       wreg((volatile uint64 *)TULIP_REG, 5, CSR5_TI);
       acquire(&txlock);
@@ -208,6 +222,35 @@ void tulip_intr()
         tfpointer %= DES_NUM;
       }
       release(&txlock);
+    }
+
+    // Deal with Receive Interrupt
+    if (csr5 & CSR5_RI) {
+      // printk("Deal with RX complete interrupt.\n");
+
+      wreg((volatile uint64 *)TULIP_REG, 5, CSR5_RI);
+
+      acquire(&rxlock);
+      while (1) {
+        if (rx_array[rcpointer].status & TDE_OWN)
+          break;
+
+        if (rx_array[rcpointer].buf1) {
+          // process received data
+          // printk("DEBUG: Calling net_rx.\n");
+          net_rx((char *)(uint64)rx_array[rcpointer].buf1, rx_array[rcpointer].control << 21 >> 21);
+
+          rx_array[rcpointer].buf1 = (uint32)(uint64)kalloc();
+        }
+
+        rx_array[rcpointer].status = TDE_OWN;
+
+        rcpointer += 1;
+        rcpointer %= DES_NUM;
+      }
+      release(&rxlock);
+
+      wreg((volatile uint64 *)TULIP_REG, 2, 1);
     }
   }
 }

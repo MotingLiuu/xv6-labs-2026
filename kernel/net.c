@@ -194,7 +194,7 @@ ip_rx(char *buf, int len)
   //
   // Your code here.
   //
-  
+
 }
 
 //
@@ -222,7 +222,7 @@ arp_rx(char *inbuf)
   char *buf = kalloc();
   if(buf == 0)
     panic("send_arp_reply");
-  
+
   struct eth *eth = (struct eth *) buf;
   memmove(eth->dhost, ineth->shost, ETHADDR_LEN); // ethernet destination = query source
   memmove(eth->shost, local_mac, ETHADDR_LEN); // ethernet source = xv6's ethernet address
@@ -252,6 +252,7 @@ arp_rx(char *inbuf)
 void
 net_rx(char *buf, int len)
 {
+  // *eth is the outmost eth head
   struct eth *eth = (struct eth *) buf;
 
   if(len >= sizeof(struct eth) + sizeof(struct arp) &&
