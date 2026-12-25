@@ -513,7 +513,7 @@ void
 forkret(void)
 {
   extern char userret[];
-  static int first = 1;
+  static int first = 1; // 只会被初始化一次，只是告诉编译器 first 这个名字指向那块静态内存，每次进入函数只是直接使用它当前的 value
   struct proc *p = myproc();
 
   // Still holding p->lock from scheduler.
